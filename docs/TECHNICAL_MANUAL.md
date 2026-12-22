@@ -558,9 +558,9 @@ Literal('!!pc').requires(permission)
    也未使用）。所以珍珠不会被方块挡、不会落地。
 7. **未含 Accumulation 模式**：上游有 `CannonMode::Accumulation`（累加型炮），本插件固定
    `Standard`，`generate_candidates` 里也没有 Accumulation 的 `max_tnt` 特判。
-8. **待确认**：Magnolia 示例的 ROM 串用户给的是 23 位（蓝 11 + 角 2 + 红 10），但挡位表有
-   11 个红挡位（应为 24 位）。当前按 24 位实现；若实际炮是 23 位，改
-   `examples/Magnolia-640FTL.cannon.json` 里 `rom.red` 即可，代码不用动。
+8. **ROM 位数**：Magnolia 示例为 **24 位**（蓝 11 + 打角器 2 + 红 11），与
+   `examples/Magnolia-640FTL.cannon.json` 三个列表的长度一致。早期描述里出现过的
+   "23 位" 已确认是笔误。位串总长完全由配置数据决定，换炮只改列表，代码不感知位数。
 
 ---
 
