@@ -1,0 +1,22 @@
+{
+  "name": "Magnolia-640FTL",
+  "aliases": ["magnolia", "mag"],
+  "calculator": "Magnolia-640FTL.json",
+  "pearl_x": -18,
+  "pearl_z": -6,
+  "rom": {
+    "layout": ["blue", "angle", "red"],
+    "blue": [320, 1, 10, 640, 2, 20, 3, 4, 40, 80, 160],
+    "red": [160, 80, 40, 4, 3, 20, 2, 640, 10, 1, 320],
+    "angle": {
+      "00": "West",
+      "10": "East",
+      "01": "South",
+      "11": "North"
+    }
+  },
+  "max_distance": 50,
+  "max_ticks": 10000,
+  "version": "Post1212",
+  "note": "示例：蓝11位 + 打角器2位 + 红11位 = 24 位"
+}

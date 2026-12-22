@@ -1,0 +1,62 @@
+{
+  "DefaultBlueTNTDirection": "SouthWest",
+  "DefaultRedTNTDirection": "NorthEast",
+  "DirectionMasks": {
+    "10": "East",
+    "11": "North",
+    "00": "West",
+    "01": "South"
+  },
+  "IsRedArrowCenter": false,
+  "MaxTNT": 1280,
+  "NorthEastTNT": {
+    "X": 0.009999990463,
+    "Y": 269.81462787097854,
+    "Z": -0.009999990463
+  },
+  "NorthWestTNT": {
+    "X": -0.009999990463,
+    "Y": 269.81462787097854,
+    "Z": -0.009999990463
+  },
+  "Offset": {
+    "X": 0,
+    "Z": 0
+  },
+  "Pearl": {
+    "Motion": {
+      "X": 0,
+      "Y": 0.2830296915268,
+      "Z": 0
+    },
+    "Position": {
+      "X": 0,
+      "Y": 269.6633924378344,
+      "Z": 0
+    }
+  },
+  "RedValues": [
+    160,
+    80,
+    40,
+    4,
+    3,
+    20,
+    2,
+    640,
+    10,
+    1,
+    20
+  ],
+  "SideMode": 11,
+  "SouthEastTNT": {
+    "X": 0.009999990463,
+    "Y": 269.81462787097854,
+    "Z": 0.009999990463
+  },
+  "SouthWestTNT": {
+    "X": -0.009999990463,
+    "Y": 269.81462787097854,
+    "Z": 0.009999990463
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "id": "pearl_calculator_mcdr",
+  "version": "1.1.0",
+  "name": {
+    "en_us": "Pearl Calculator MCDR",
+    "zh_cn": "珍珠炮解算器"
+  },
+  "description": {
+    "en_us": "In-game pearl cannon solver: compute trajectories from a cannon's config, list feasible TNT setups, and output the ROM bit string for the cannon you picked",
+    "zh_cn": "游戏内珍珠炮解算：按炮的配置算弹道，给出多套红/蓝 TNT 方案，选中后输出该炮的 ROM 摆法位串"
+  },
+  "author": [
+    "DiTang_CN"
+  ],
+  "dependencies": {
+    "mcdreforged": ">=2.0.0"
+  }
+}
