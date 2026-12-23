@@ -9,3 +9,6 @@ venv/
 .vscode/
 .DS_Store
 Thumbs.db
+
+# Windows 环境变量未展开时误生成在仓库里的缓存目录
+%SystemDrive%/
