@@ -1,0 +1,172 @@
+{
+  "name": "360FTL-ELEVATE",
+  "aliases": [
+    "360",
+    "elevate"
+  ],
+  "calculator": "360FTL-ELEVATE.json",
+  "note": "360FTL-ELEVATE 弱加载炮定义示例。原炮作者 Sea_Of_StarS丶，参考视频：https://www.bilibili.com/video/BV1H4Fcz9EiT?vd_source=d46115da6664df2bc1a2a5a93c4b77e9 。使用时把原始 RS 配置放在同目录并命名为 calculator 指定的 360FTL-ELEVATE.json。weak_rom 是按该炮实物蓝图告示牌填写的柱序、方向表和倍率标定，可按同样格式为其他弱炮逐列标定。",
+  "weak_rom": {
+    "upper": "red",
+    "lower": "blue",
+    "factor": 1360,
+    "columns": [
+      {
+        "role": "standard",
+        "red": 1,
+        "blue": 1
+      },
+      {
+        "role": "standard",
+        "red": 2,
+        "blue": 2
+      },
+      {
+        "role": "standard",
+        "red": 3,
+        "blue": 3
+      },
+      {
+        "role": "standard",
+        "red": 4,
+        "blue": 4
+      },
+      {
+        "role": "standard",
+        "red": 100,
+        "blue": 100
+      },
+      {
+        "role": "standard",
+        "red": 80,
+        "blue": 80
+      },
+      {
+        "role": "standard",
+        "red": 80,
+        "blue": 80
+      },
+      {
+        "role": "standard",
+        "red": 40,
+        "blue": 40
+      },
+      {
+        "role": "standard",
+        "red": 20,
+        "blue": 20
+      },
+      {
+        "role": "standard",
+        "red": 10,
+        "blue": 10
+      },
+      {
+        "role": "standard",
+        "red": 680,
+        "blue": 680
+      },
+      {
+        "role": "standard",
+        "red": 340,
+        "blue": 340
+      },
+      {
+        "role": "direction",
+        "label": "BIT1"
+      },
+      {
+        "role": "direction",
+        "label": "BIT2"
+      },
+      {
+        "role": "multiplier",
+        "red": 256,
+        "blue": 256
+      },
+      {
+        "role": "multiplier",
+        "red": 128,
+        "blue": 128
+      },
+      {
+        "role": "multiplier",
+        "red": 64,
+        "blue": 64
+      },
+      {
+        "role": "multiplier",
+        "red": 32,
+        "blue": 32
+      },
+      {
+        "role": "multiplier",
+        "red": 16,
+        "blue": 16
+      },
+      {
+        "role": "multiplier",
+        "red": 8,
+        "blue": 8
+      },
+      {
+        "role": "multiplier",
+        "red": 4,
+        "blue": 4
+      },
+      {
+        "role": "multiplier",
+        "red": 2,
+        "blue": 2
+      },
+      {
+        "role": "multiplier",
+        "red": 1,
+        "blue": 1
+      }
+    ],
+    "directions": {
+      "North": {
+        "red": [
+          1,
+          1
+        ],
+        "blue": [
+          0,
+          1
+        ]
+      },
+      "South": {
+        "red": [
+          1,
+          0
+        ],
+        "blue": [
+          0,
+          0
+        ]
+      },
+      "East": {
+        "red": [
+          0,
+          1
+        ],
+        "blue": [
+          0,
+          0
+        ]
+      },
+      "West": {
+        "red": [
+          1,
+          1
+        ],
+        "blue": [
+          1,
+          0
+        ]
+      }
+    },
+    "max_tnt": 696320
+  }
+}

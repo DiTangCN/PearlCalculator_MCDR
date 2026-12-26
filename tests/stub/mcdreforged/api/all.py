@@ -153,6 +153,11 @@ def _match(node, token):
     if node.kind == 'literal':
         return True if node.name == token else None
     if node.kind == 'text':
+        # 用户服务器实测：部分 MCDR 环境的普通 Text 会把中文当作紧邻的非法数据，
+        # 错误停在解析阶段、根本进不了插件回调。这里刻意复现这种较严的环境。
+        # 实测 MCDR 2.15.7 能接受中文 Text，所以两种环境的差异要靠节点类型回归锁住。
+        if any(ord(ch) > 127 for ch in token):
+            return None
         return token
     if node.kind == 'int':
         try:

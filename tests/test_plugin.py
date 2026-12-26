@@ -132,7 +132,7 @@ def test_embedded_bit_template():
               '蓝13位+角2位+红13位=28位' in src_info.text and '内嵌 Bit 模板' in src_info.text, src_info.text)
 
         src_rom = FakeSource()
-        server.run('!!pc rom test 0 1 东', src_rom)
+        server.run('!!pc rom test 0 1 East', src_rom)
         # 聊天栏显示的是分段串（段间空格）；整串 28 位
         expected = '1' + '0' * 12 + ' 01 ' + '0' * 13
         check('ROM 位串按 蓝(左→中)+角+红(中→右) 拼装', expected in src_rom.text, src_rom.text)
@@ -283,7 +283,7 @@ def main():
 
     print('[4] 手动 rom 命令')
     src3 = FakeSource()
-    server.run('!!pc rom magnolia 0 21 东', src3)
+    server.run('!!pc rom magnolia 0 21 East', src3)
     check('与 pick 结果一致', '01000100000' in src3.text, src3.text)
 
     print('[5] 地面落点模式')
@@ -302,7 +302,10 @@ def main():
 
     src7 = FakeSource()
     server.run('!!pc rom magnolia 0 9999', src7)
-    check('凑不出来要报错', '凑不出来' in src7.text, src7.text)
+    check('缺方向先报错且不生成 ROM', '必须写方向' in src7.text and '(24 位)' not in src7.text and '打角器' not in src7.text and '蓝组' not in src7.text, src7.text)
+    src7b = FakeSource()
+    server.run('!!pc rom magnolia 0 9999 East', src7b)
+    check('凑不出来要报错', '凑不出来' in src7b.text, src7b.text)
 
     print('[7] 列表/详情')
     src8 = FakeSource()
@@ -369,6 +372,10 @@ def main():
 
     print('[11] 内嵌有序对称 ROM 直接加载')
     test_embedded_bit_template()
+
+    print('[12] 弱加载 Accumulation（含帮助页）')
+    from test_weak_load import test_weak_load
+    test_weak_load()
 
     print('\n全部通过')
 

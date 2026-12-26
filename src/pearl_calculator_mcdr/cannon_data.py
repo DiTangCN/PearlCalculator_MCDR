@@ -29,14 +29,41 @@
 from __future__ import annotations
 
 import json
+import math
 import os
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 from .calc_core import Vec3
 
 REQUIRED_CORNERS = ("NorthWestTNT", "NorthEastTNT", "SouthWestTNT", "SouthEastTNT")
 VALID_LAYOUT_SECTIONS = ("blue", "angle", "red")
 VALID_DIRECTIONS = ("North", "South", "East", "West")
+WEAK_ROLES = ("standard", "multiplier", "direction")
+_DIR_CN = {"北": "North", "南": "South", "东": "East", "西": "West"}
+U32_MAX = 2 ** 32 - 1
+_OFFSET_SCALE = 10 ** 12
+
+
+def _is_u32(value) -> bool:
+    """JSON 里的整数（bool 在 Python 里也是 int，要单独排除）。"""
+    return isinstance(value, int) and not isinstance(value, bool) and 0 < value <= U32_MAX
+
+
+def _precise_sub(a: float, b: float) -> float:
+    """按 Rust 端的定点 1e12 相减，和 PearlCalculatorRS 的 Offset 归一化对齐。"""
+    scaled_a = a * _OFFSET_SCALE
+    scaled_b = b * _OFFSET_SCALE
+    # Rust f64::round 是四舍五入、半值远离 0；Python round 是银行家舍入。
+    ia = math.floor(scaled_a + 0.5) if scaled_a >= 0 else math.ceil(scaled_a - 0.5)
+    ib = math.floor(scaled_b + 0.5) if scaled_b >= 0 else math.ceil(scaled_b - 0.5)
+    return (ia - ib) / _OFFSET_SCALE
+
+
+def is_accumulation_config(cfg: dict) -> bool:
+    """RS 的 Mode=Accumulation（界面名：堆叠模式/弱加载）。其他值沿用标准模式。"""
+    if not isinstance(cfg, dict):
+        return False
+    return str(_pick(cfg, "Mode", "mode", default="Standard")).strip().lower() == "accumulation"
 
 
 class CannonError(Exception):
@@ -233,6 +260,171 @@ class RomLayout:
         return "+".join(parts) + f"={self.total_bits}位"
 
 
+class WeakLoadRom:
+    """弱加载炮的实物 ROM 描述：有序柱位 + 红蓝分层方向表。
+
+    这是项目自有格式（不是 PearlCalculatorRS 的上游字段）。RS 的 RedValues/
+    DirectionMasks 只描述计算器里的模板和两位打角器；实物弱加载炮每个柱位
+    上下各一位，方向由红两位 + 蓝两位联合决定，且列顺序因炮而异。
+    因此只按显式 weak_rom 标定建立这份模型，绝不从模板猜。
+    """
+
+    def __init__(self, raw: dict):
+        if not isinstance(raw, dict):
+            raise CannonError("weak_rom 必须是对象")
+
+        upper = raw.get("upper", "red")
+        lower = raw.get("lower", "blue")
+        if upper not in ("red", "blue") or lower not in ("red", "blue"):
+            raise CannonError("weak_rom 的 upper/lower 只能是 red 或 blue")
+        if upper == lower:
+            raise CannonError("weak_rom 的 upper 和 lower 必须分别是红、蓝两层")
+        self.upper = upper
+        self.lower = lower
+
+        factor = raw.get("factor", 1)
+        if not _is_u32(factor):
+            raise CannonError(f"weak_rom.factor 必须是 1~{U32_MAX} 的整数，收到 {factor!r}")
+        self.factor = factor
+
+        columns_raw = raw.get("columns")
+        if not isinstance(columns_raw, list) or not columns_raw:
+            raise CannonError("weak_rom.columns 必须是非空数组（从第 1 柱起按实物顺序填写）")
+        self.columns: List[dict] = []
+        direction_count = 0
+        std_weights = {"red": [], "blue": []}
+        for i, col in enumerate(columns_raw):
+            what = f"weak_rom.columns[{i}]"
+            if not isinstance(col, dict):
+                raise CannonError(f"{what} 必须是对象")
+            role = col.get("role")
+            if role not in WEAK_ROLES:
+                raise CannonError(f"{what}.role 只能是 standard/multiplier/direction，收到 {role!r}")
+            if role == "direction":
+                direction_count += 1
+                label = col.get("label")
+                if label is None:
+                    label = f"BIT{direction_count}"
+                elif not isinstance(label, str) or not label.strip():
+                    raise CannonError(f"{what}.label 必须是非空字符串")
+                self.columns.append({
+                    "role": role, "label": str(label).strip(), "number": i + 1,
+                })
+                continue
+
+            item = {"role": role, "number": i + 1}
+            for color, color_cn in (("red", "红"), ("blue", "蓝")):
+                weight = col.get(color)
+                if not _is_u32(weight):
+                    raise CannonError(
+                        f"{what}.{color} 必须是 1~{U32_MAX} 的正整数权重，收到 {weight!r}"
+                    )
+                if role == "multiplier" and weight * self.factor > U32_MAX:
+                    raise CannonError(
+                        f"{what}.{color}×factor={weight * self.factor} 超过无符号 32 位上限 {U32_MAX}"
+                    )
+                item[color] = weight
+                if role == "standard":
+                    std_weights[color].append(weight)
+            self.columns.append(item)
+
+        if direction_count < 1:
+            raise CannonError("weak_rom.columns 至少要有一列 role=direction（每层一位）")
+        if not any(c["role"] != "direction" for c in self.columns):
+            raise CannonError("weak_rom.columns 里没有 standard/multiplier 的 TNT 权重列")
+        # 标准挡位必须能从 0 连续补齐（上游 validate_bit_template 的同一条件）。
+        # 倍率位只要求正整数，是否恰好补齐由实际编码检查；不同炮的倍率表可以不是纯二进制。
+        for color, color_cn in (("red", "红"), ("blue", "蓝")):
+            reach = 0
+            for weight in sorted(std_weights[color]):
+                if weight > reach + 1:
+                    raise CannonError(
+                        f"weak_rom 的{color_cn}层标准位有缺口：当前最多连续到 {reach}，下一档却是 {weight}"
+                    )
+                reach += weight
+
+        directions_raw = raw.get("directions")
+        if not isinstance(directions_raw, dict):
+            raise CannonError("weak_rom.directions 必须是 North/South/East/West 到红蓝位元的对象")
+        parsed_dirs: Dict[str, dict] = {}
+        name_map = {**{k.lower(): v for k, v in _DIR_CN.items()}, **{k.lower(): k for k in VALID_DIRECTIONS}}
+        name_map.update({v.lower(): v for v in VALID_DIRECTIONS})
+        for raw_name, row in directions_raw.items():
+            name = _DIR_CN.get(raw_name, raw_name)
+            if isinstance(name, str):
+                name = name_map.get(name.strip().lower(), name)
+            if name not in VALID_DIRECTIONS:
+                raise CannonError(f"weak_rom.directions 含未知方向：{raw_name!r}")
+            if name in parsed_dirs:
+                raise CannonError(f"weak_rom.directions 重复给出方向 {name}")
+            what = f"weak_rom.directions[{raw_name}]"
+            if not isinstance(row, dict):
+                raise CannonError(f"{what} 必须是含 red/blue 位元组的对象")
+            item = {}
+            for color, color_cn in (("red", "红"), ("blue", "蓝")):
+                bits = row.get(color)
+                if not isinstance(bits, list) or len(bits) != direction_count:
+                    raise CannonError(
+                        f"{what}.{color} 必须是长度 {direction_count} 的数组（每个方向列一位）"
+                    )
+                for j, bit in enumerate(bits):
+                    if isinstance(bit, bool) or not isinstance(bit, int) or bit not in (0, 1):
+                        raise CannonError(f"{what}.{color}[{j}] 只能是整数 0 或 1，收到 {bit!r}")
+                item[color] = tuple(bits)
+            parsed_dirs[name] = item
+        if set(parsed_dirs) != set(VALID_DIRECTIONS):
+            missing = [d for d in VALID_DIRECTIONS if d not in parsed_dirs]
+            raise CannonError("weak_rom.directions 必须给全 North/South/East/West，缺少：" + "、".join(missing))
+        seen: Dict[Tuple[int, ...], str] = {}
+        for d in VALID_DIRECTIONS:
+            key = parsed_dirs[d]["red"] + parsed_dirs[d]["blue"]
+            if key in seen:
+                raise CannonError(f"weak_rom.directions 的 {seen[key]} 和 {d} 四位编码完全相同，无法区分方向")
+            seen[key] = d
+        self.directions = {d: parsed_dirs[d] for d in VALID_DIRECTIONS}
+
+        max_tnt = raw.get("max_tnt")
+        if max_tnt is not None and (isinstance(max_tnt, bool) or not isinstance(max_tnt, int) or max_tnt < 0):
+            raise CannonError(f"weak_rom.max_tnt 必须是非负整数，收到 {max_tnt!r}")
+        self.max_tnt = max_tnt
+        self.provenance = "显式 weak_rom"
+        self.is_weak = True
+        self.derived_from_bit_template = False
+
+    def count_role(self, role: str) -> int:
+        return sum(1 for c in self.columns if c["role"] == role)
+
+    @property
+    def column_count(self) -> int:
+        return len(self.columns)
+
+    @property
+    def total_bits(self) -> int:
+        # 每根柱有上下两层，每层各一位。
+        return len(self.columns) * 2
+
+    def weights_for(self, color: str, role: str) -> List[int]:
+        return [c[color] for c in self.columns if c["role"] == role]
+
+    def max_tnt_for(self, color: str) -> int:
+        """该颜色理论可贡献的最大 TNT（所有标准位和倍率位都选上）。"""
+        total = 0
+        for c in self.columns:
+            if c["role"] == "standard":
+                total += c[color]
+            elif c["role"] == "multiplier":
+                total += c[color] * self.factor
+        return total
+
+    def describe(self) -> str:
+        layer = {"red": "红", "blue": "蓝"}
+        return "弱加载 上{}下{} 标准{}+方向{}+倍率{}={}柱({}位)".format(
+            layer[self.upper], layer[self.lower],
+            self.count_role("standard"), self.count_role("direction"),
+            self.count_role("multiplier"), self.column_count, self.total_bits,
+        )
+
+
 class Cannon:
     """一门炮的运行时数据：计算器配置 + 珍珠坐标 + ROM 排布。"""
 
@@ -255,6 +447,7 @@ class Cannon:
         if not isinstance(cfg, dict):
             raise CannonError("缺少 calculator（文件名或内联对象）")
         self.config = cfg
+        self.mode = "Accumulation" if is_accumulation_config(cfg) else "Standard"
 
         pearl = _pick(cfg, "Pearl", "pearl")
         if not isinstance(pearl, dict):
@@ -271,12 +464,30 @@ class Cannon:
         self.pearl_x = float(data.get("pearl_x", self.config_pearl.x))
         self.pearl_z = float(data.get("pearl_z", self.config_pearl.z))
 
+        # 上游 normalize_config 会先用 Offset.X/Z 平移四角 TNT 的 x/z（不动 y 和珍珠）。
+        # 例如 360 的原始四角是 0.49/-0.76，偏移 -0.135 后才是实物相对炮口的 ±0.625。
+        offset_raw = _pick(cfg, "Offset", "offset") or {}
+        if not isinstance(offset_raw, dict):
+            raise CannonError("计算器配置的 Offset 必须是含 X/Z 的对象")
+        try:
+            offset_x = float(_pick(offset_raw, "X", "x", default=0.0))
+            offset_z = float(_pick(offset_raw, "Z", "z", default=0.0))
+        except (TypeError, ValueError):
+            raise CannonError(f"计算器配置的 Offset.X/Z 必须是数字，收到 {offset_raw!r}")
+        if not (math.isfinite(offset_x) and math.isfinite(offset_z)):
+            raise CannonError(f"计算器配置的 Offset.X/Z 必须是有限数字，收到 {offset_raw!r}")
+        self.offset_x = offset_x
+        self.offset_z = offset_z
+
         self.corners: Dict[str, Vec3] = {}
         for key in REQUIRED_CORNERS:
             raw = _pick(cfg, key, key.replace("TNT", ""))
             if raw is None:
                 raise CannonError(f"计算器配置缺少 {key}")
-            self.corners[key.replace("TNT", "")] = _vec(raw, key)
+            corner = _vec(raw, key)
+            self.corners[key.replace("TNT", "")] = Vec3(
+                _precise_sub(corner.x, offset_x), corner.y, _precise_sub(corner.z, offset_z),
+            )
 
         self.default_red_direction = _pick(
             cfg, "DefaultRedTNTDirection", "defaultRedTNTDirection", "DefaultRedDirection",
@@ -292,9 +503,20 @@ class Cannon:
                 raise CannonError(f"{what} 非法：{d!r}")
 
         vert = _pick(cfg, "VerticalTNT", "verticalTNT")
-        self.vertical_tnt = _vec(vert, "VerticalTNT") if vert else None
+        if vert:
+            vertical = _vec(vert, "VerticalTNT")
+            self.vertical_tnt = Vec3(
+                _precise_sub(vertical.x, offset_x), vertical.y, _precise_sub(vertical.z, offset_z),
+            )
+        else:
+            self.vertical_tnt = None
 
-        self.max_tnt = int(data.get("max_tnt", _pick(cfg, "MaxTNT", "maxTNT", default=1280) or 1280))
+        if self.is_accumulation:
+            # 弱加载沿袭上游：MaxTNT 仅作配置展示/标定参考，不参与候选截断。
+            raw_max = data.get("max_tnt", _pick(cfg, "MaxTNT", "maxTNT", default=0))
+            self.max_tnt = int(raw_max or 0)
+        else:
+            self.max_tnt = int(data.get("max_tnt", _pick(cfg, "MaxTNT", "maxTNT", default=1280) or 1280))
         self.max_vertical_tnt = data.get("max_vertical_tnt")
 
         defaults = defaults or {}
@@ -304,19 +526,45 @@ class Cannon:
         if self.version not in ("Legacy", "Post1205", "Post1212"):
             raise CannonError(f"version 只能是 Legacy/Post1205/Post1212，收到 {self.version!r}")
 
-        # 显式 rom 永远优先（有些炮的物理排布和配置里的模板并不一样）
+        # ROM 选择顺序（刻意不把 RS 的两位模板当成弱加载实物 ROM）：
+        #   显式 weak_rom → 显式旧式 rom（兼容）→ 无标定，仅计算。
+        # 插件不内置任何具体炮的实物标定；强加载炮的显式 rom / 内嵌模板推导保持原行为。
         explicit_rom = data.get("rom")
-        if explicit_rom:
-            self.rom = RomLayout(explicit_rom)
-        else:
-            rom = RomLayout.from_bit_template(cfg)
-            if rom is None:
-                raise CannonError(
-                    "炮定义省略了 rom，而计算器配置没有可用的内嵌 Bit 模板"
-                    "（SideMode/RedValues/DirectionMasks）；请补全 rom，或使用带 Bit 模板的导出配置"
+        explicit_weak = data.get("weak_rom")
+        if explicit_weak is not None and explicit_rom is not None:
+            raise CannonError("weak_rom 和旧式 rom 不能同时填写；弱加载实物布局只用 weak_rom")
+        self.rom_missing_reason = None
+        if self.is_accumulation:
+            if explicit_weak is not None:
+                self.rom = WeakLoadRom(explicit_weak)
+            elif explicit_rom:
+                # 保留老用户显式旧式 2 位布局的兼容；不拿它冒充弱加载实物 ROM。
+                self.rom = RomLayout(explicit_rom)
+            else:
+                self.rom = None
+                self.rom_missing_reason = (
+                    "这门弱加载炮没有配置实物 ROM 标定（weak_rom）。计算器配置里的 Bit/倍率模板"
+                    "不是实物柱序，插件不会据此猜测；仍可 !!pc calc 解算 TNT。要生成 ROM，请在炮定义里"
+                    "用 weak_rom 写明有序柱位、分层方向和倍率（可参考 examples/360FTL-ELEVATE.cannon.json）。"
                 )
-            self.rom = rom
+        else:
+            if explicit_weak is not None:
+                raise CannonError("weak_rom 只适用于 Mode=Accumulation 的弱加载炮")
+            if explicit_rom:
+                self.rom = RomLayout(explicit_rom)
+            else:
+                rom = RomLayout.from_bit_template(cfg)
+                if rom is None:
+                    raise CannonError(
+                        "炮定义省略了 rom，而计算器配置没有可用的内嵌 Bit 模板"
+                        "（SideMode/RedValues/DirectionMasks）；请补全 rom，或使用带 Bit 模板的导出配置"
+                    )
+                self.rom = rom
         self.note = str(data.get("note") or "")
+
+    @property
+    def is_accumulation(self) -> bool:
+        return self.mode == "Accumulation"
 
     # --- calc_core 需要的接口 ---
     @property
@@ -379,13 +627,16 @@ def load_cannons(directory: str, defaults: Optional[dict] = None) -> tuple[Dict[
                 if os.path.normcase(os.path.abspath(path)) in referenced:
                     # 炮定义引用的纯计算器配置，跟随炮定义加载即可
                     continue
-                if RomLayout.from_bit_template(data) is None:
-                    errors.append(
-                        f"{fname}: 未加载——这是计算器配置，但没有可取用的内嵌 Bit 模板。请添加含 "
-                        f"calculator 与 rom 的炮定义，或导出带 SideMode/RedValues/DirectionMasks 的配置"
-                    )
-                    continue
-                # 纯计算器配置直接作为炮：名字取文件名去扩展名，rom 从内嵌模板推导
+                if not is_accumulation_config(data):
+                    if RomLayout.from_bit_template(data) is None:
+                        errors.append(
+                            f"{fname}: 未加载——这是计算器配置，但没有可取用的内嵌 Bit 模板。请添加含 "
+                            f"calculator 与 rom 的炮定义，或导出带 SideMode/RedValues/DirectionMasks 的配置"
+                        )
+                        continue
+                # 纯计算器配置直接作为炮：名字取文件名去扩展名。
+                # 弱加载（Mode=Accumulation）即使没有 Bit/倍率模板也加载，至少可以算弹道；
+                # 标准配置仍要求内嵌 Bit 模板，才能自动推导旧式 ROM。
                 cannon = Cannon(path, {"calculator": fname}, defaults)
             if not cannon.enabled:
                 continue

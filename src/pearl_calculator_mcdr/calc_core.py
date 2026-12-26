@@ -653,7 +653,10 @@ def calculate_tnt_amount(
     directions = directions_from_angle_with_fallbacks(yaw)
 
     max_d2 = max_distance * max_distance
-    max_tnt = cannon.max_tnt if max_tnt is None else max_tnt
+    if max_tnt is None:
+        # 上游 Accumulation 不按 MaxTNT 截断候选；0 在 generate_candidates 中表示不设上限。
+        # 仍保留显式传入 max_tnt 的调用方语义，也不放宽竖组自己的限制。
+        max_tnt = 0 if getattr(cannon, "is_accumulation", False) else cannon.max_tnt
     results: List[TNTResult] = []
 
     for direction in directions:

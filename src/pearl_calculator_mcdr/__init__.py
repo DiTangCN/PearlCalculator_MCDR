@@ -22,14 +22,13 @@ from typing import Dict, List, Optional, Tuple
 from mcdreforged.api.all import *
 
 from . import calc_core, rom as rom_mod
-from .cannon_data import Cannon, CannonError, load_cannons
+from .cannon_data import Cannon, CannonError, WeakLoadRom, load_cannons
 
 PLUGIN_ID = 'pearl_calculator_mcdr'
-PLUGIN_VERSION = '1.2.0'
+PLUGIN_VERSION = '1.3.3'
 PREFIX = '!!pc'
 
-DIR_CN = {'North': '北', 'South': '南', 'East': '东', 'West': '西'}
-LAYOUT_CN = {'NorthWest': '西北', 'NorthEast': '东北', 'SouthWest': '西南', 'SouthEast': '东南'}
+DIRECTIONS = ('North', 'South', 'East', 'West')
 
 
 class Config(Serializable):
@@ -195,7 +194,7 @@ def _render_results(src: CommandSource, sess: Session, shown: int):
     for i, r in enumerate(sess.results[:shown], start=1):
         line = RTextList()
         line.append(RText('{}. '.format(i), RColor.dark_aqua))
-        line.append(RText(DIR_CN.get(r.direction, r.direction), RColor.white))
+        line.append(RText(r.direction, RColor.white))
         line.append(RText('  蓝 ', RColor.gray))
         line.append(RText(str(r.blue), RColor.yellow))
         line.append(RText(' 红 ', RColor.gray))
@@ -230,12 +229,111 @@ def _render_results(src: CommandSource, sess: Session, shown: int):
     src.reply(out)
 
 
+def _render_weak_rom(src: CommandSource, cannon: Cannon, res, idx: int, total: int):
+    """弱加载炮：先给红蓝两阶段算式，再按实物柱序给出上下两层可照摆的位。"""
+    rom = cannon.rom
+    out = RTextList()
+    out.append(RText('[珍珠炮] ', RColor.gold))
+    out.append(RText(cannon.name, RColor.white))
+    out.append(RText('  弱加载', RColor.aqua))
+    out.append(RText('  方案 {}/{}  '.format(idx, total), RColor.gray))
+    out.append(RText(res.direction, RColor.aqua))
+    out.append(RText('  蓝 ', RColor.gray))
+    out.append(RText(str(res.blue), RColor.yellow))
+    out.append(RText('  红 ', RColor.gray))
+    out.append(RText(str(res.red), RColor.yellow))
+    out.append('\n')
+
+    # 逻辑计算顺序：每色先用倍率位扣掉大数，再用标准位补齐整数余数。
+    for color, label, target in (('blue', '蓝组', res.blue), ('red', '红组', res.red)):
+        choice = res.choices[color]
+        mult_expr = ' + '.join(
+            '{}×{}'.format(item['weight'], rom.factor) for item in choice['multiplier']
+        ) or '无'
+        std_expr = ' + '.join(str(item['weight']) for item in choice['standard']) or '无'
+        out.append(RText('{} '.format(label), RColor.gray))
+        out.append(RText(str(target), RColor.yellow))
+        out.append(RText(' = 倍率位 ', RColor.gray))
+        out.append(RText(mult_expr, RColor.white))
+        out.append(RText('（{}）；标准位 '.format(choice['multiplier_total']), RColor.gray))
+        out.append(RText(std_expr, RColor.white))
+        out.append(RText('（{}）'.format(choice['standard_total']), RColor.gray))
+        out.append('\n')
+
+    dir_cols = [c for c in res.columns if c['role'] == 'direction']
+    red_dir = ' '.join('{}={}'.format(c['label'], c['red_bit']) for c in dir_cols)
+    blue_dir = ' '.join('{}={}'.format(c['label'], c['blue_bit']) for c in dir_cols)
+    four = ''.join(str(c['red_bit']) for c in dir_cols) + ''.join(str(c['blue_bit']) for c in dir_cols)
+    out.append(RText('方向 ', RColor.gray))
+    out.append(RText(res.direction, RColor.aqua))
+    out.append(RText('  红位 ', RColor.gray))
+    out.append(RText(red_dir, RColor.red))
+    out.append(RText('  蓝位 ', RColor.gray))
+    out.append(RText(blue_dir, RColor.aqua))
+    out.append(RText('  四位(红+蓝) ', RColor.gray))
+    out.append(RText(four, RColor.aqua))
+    out.append('\n')
+
+    layer_cn = {'red': '红', 'blue': '蓝'}
+    upper_cn, lower_cn = layer_cn[rom.upper], layer_cn[rom.lower]
+    out.append(RText('ROM 柱序（上层{}｜下层{}，从左到右，共{}柱）'.format(
+        upper_cn, lower_cn, rom.column_count), RColor.gold))
+    out.append('\n')
+
+    role_cn = {'standard': '标准', 'multiplier': '倍率', 'direction': '方向'}
+    runs = []
+    for col in res.columns:
+        if runs and runs[-1][0]['role'] == col['role']:
+            runs[-1].append(col)
+        else:
+            runs.append([col])
+    for run in runs:
+        role = run[0]['role']
+        numbers = [c['number'] for c in run]
+        span = '柱{}'.format(numbers[0]) if len(numbers) == 1 else '柱{}–{}'.format(numbers[0], numbers[-1])
+        line = RTextList()
+        line.append(RText('{} {}'.format(role_cn[role], span), RColor.gold))
+        if role == 'direction':
+            line.append(RText('  ' + ' '.join(c['label'] for c in run), RColor.white))
+        else:
+            red_weights = [c['red_weight'] for c in run]
+            blue_weights = [c['blue_weight'] for c in run]
+            if red_weights == blue_weights:
+                line.append(RText('  权 ', RColor.gray))
+                line.append(RText(str(red_weights), RColor.white))
+            else:
+                line.append(RText('  红权 ', RColor.gray))
+                line.append(RText(str(red_weights), RColor.white))
+                line.append(RText(' 蓝权 ', RColor.gray))
+                line.append(RText(str(blue_weights), RColor.white))
+            if role == 'multiplier':
+                line.append(RText('  ×{}'.format(rom.factor), RColor.yellow))
+        out.append(line)
+        out.append('\n')
+        for layer, cn, palette in (('upper', upper_cn, 'red' if rom.upper == 'red' else 'aqua'),
+                                   ('lower', lower_cn, 'red' if rom.lower == 'red' else 'aqua')):
+            out.append(RText('  {}{} '.format('上层' if layer == 'upper' else '下层', cn), RColor.gray))
+            bits = RText(''.join(str(c[layer + '_bit']) for c in run), RColor.red if palette == 'red' else RColor.aqua)
+            out.append(bits)
+            out.append('\n')
+
+    out.append(RText('整串（上层后接下层，共{}位）'.format(len(res.flat)), RColor.gray))
+    out.append(
+        RText(res.flat, RColor.white)
+        .set_click_event(RAction.suggest_command, res.flat)
+        .set_hover_text('点击把整串放进聊天框，方便复制')
+    )
+    src.reply(out)
+
 def _render_rom(src: CommandSource, cannon: Cannon, res: rom_mod.RomResult, idx: int, total: int):
+    if getattr(res, 'is_weak', False):
+        _render_weak_rom(src, cannon, res, idx, total)
+        return
     out = RTextList()
     out.append(RText('[珍珠炮] ', RColor.gold))
     out.append(RText(cannon.name, RColor.white))
     out.append(RText('  方案 {}/{}  '.format(idx, total), RColor.gray))
-    out.append(RText(DIR_CN.get(res.direction, res.direction), RColor.aqua))
+    out.append(RText(res.direction, RColor.aqua))
     out.append(RText('  蓝 ', RColor.gray))
     out.append(RText(str(res.blue), RColor.yellow))
     out.append(RText('  红 ', RColor.gray))
@@ -249,8 +347,8 @@ def _render_rom(src: CommandSource, cannon: Cannon, res: rom_mod.RomResult, idx:
         if name == 'angle':
             out.append(RText('打角器 ', RColor.gray))
             out.append(RText(text, RColor.aqua))
-            out.append(RText(' → {}'.format(DIR_CN.get(res.direction, res.direction)), RColor.gray))
-            out.append(RText('   ({}→{})'.format(text, DIR_CN.get(res.direction, res.direction)),
+            out.append(RText(' → {}'.format(res.direction), RColor.gray))
+            out.append(RText('   ({}→{})'.format(text, res.direction),
                              RColor.dark_gray))
             out.append('\n')
             continue
@@ -355,6 +453,9 @@ def cmd_pick(src: CommandSource, index: int):
         return
 
     r = sess.results[index - 1]
+    if sess.cannon.rom is None:
+        src.reply(RText('生成 ROM 失败：{}'.format(sess.cannon.rom_missing_reason), RColor.red))
+        return
     try:
         res = rom_mod.build(sess.cannon.rom, r.red, r.blue, r.direction, r.vertical)
     except CannonError as e:
@@ -372,18 +473,19 @@ def cmd_rom(src: CommandSource, cannon_token: str, red: int, blue: int, directio
         src.reply(RText('红/蓝数量不能是负数', RColor.red))
         return
 
+    # 手动生成时必须由玩家明确给出方向：不同方向的打角器/方向位不同，
+    # 不再按默认红组角静默补一个方向。方向参数只接受 ASCII 英文全称。
+    if direction is None or not direction.strip():
+        src.reply(RText('手动生成 ROM 必须写方向：North / South / East / West', RColor.red))
+        return
+    direction = {k.lower(): k for k in DIRECTIONS}.get(direction.strip().lower())
     if direction is None:
-        # 没给方向时，用默认红组方向反推（红组朝哪边，炮就打哪边）
-        direction = {'NorthWest': 'North', 'NorthEast': 'East',
-                     'SouthWest': 'West', 'SouthEast': 'South'}.get(
-            cannon.default_red_direction, 'North')
-    else:
-        direction = {'北': 'North', '南': 'South', '东': 'East', '西': 'West'}.get(direction, direction)
-        direction = {k.lower(): k for k in DIR_CN}.get(direction.lower(), direction)
-    if direction not in DIR_CN:
-        src.reply(RText('方向只能是 北/南/东/西（或 North/South/East/West）', RColor.red))
+        src.reply(RText('方向只能是 North / South / East / West（英文，不区分大小写）', RColor.red))
         return
 
+    if cannon.rom is None:
+        src.reply(RText('生成 ROM 失败：{}'.format(cannon.rom_missing_reason), RColor.red))
+        return
     try:
         res = rom_mod.build(cannon.rom, red, blue, direction)
     except CannonError as e:
@@ -401,8 +503,9 @@ def cmd_list(src: CommandSource):
     src.reply(RText('[珍珠炮] 已加载 {} 门：'.format(len(cannons)), RColor.gold))
     for c in cannons.values():
         line = RTextList(RText('- {}'.format(c.name), RColor.white))
+        rom_desc = c.rom.describe() if c.rom is not None else '仅计算·未配置弱加载 ROM'
         line.append(RText('  珍珠({}, {})  {}  偏差上限 {}'.format(
-            _fmt_num(c.pearl_x), _fmt_num(c.pearl_z), c.rom.describe(),
+            _fmt_num(c.pearl_x), _fmt_num(c.pearl_z), rom_desc,
             _fmt_num(c.max_distance)), RColor.gray))
         if c.aliases:
             line.append(RText('  别名: {}'.format(', '.join(c.aliases)), RColor.dark_gray))
@@ -422,20 +525,68 @@ def cmd_info(src: CommandSource, cannon_token: str):
     out.append(RText('珍珠初速  ({}, {}, {})\n'.format(
         _fmt_num(m.x), _fmt_num(m.y), _fmt_num(m.z)), RColor.gray))
     out.append(RText('红组默认角 {}  蓝组默认角 {}\n'.format(
-        LAYOUT_CN.get(cannon.default_red_direction, cannon.default_red_direction),
-        LAYOUT_CN.get(cannon.default_blue_direction, cannon.default_blue_direction)), RColor.gray))
-    out.append(RText('ROM 排布  {}\n'.format(rom.describe()), RColor.gray))
-    if getattr(rom, 'derived_from_bit_template', False):
-        out.append(RText('ROM 来源  计算器配置内嵌 Bit 模板（自动推导）\n', RColor.gray))
-    if 'blue' in rom.layout:
-        out.append(RText('蓝挡位  {}\n'.format(', '.join(map(str, rom.blue_values))), RColor.gray))
-    if 'red' in rom.layout:
-        out.append(RText('红挡位  {}\n'.format(', '.join(map(str, rom.red_values))), RColor.gray))
-    if 'angle' in rom.layout:
-        out.append(RText('打角器  {}\n'.format('  '.join(
-            '{}→{}'.format(k, DIR_CN.get(v, v)) for k, v in sorted(rom.angle.items()))), RColor.gray))
-    out.append(RText('偏差上限 {} 格  版本 {}  最大TNT {}\n'.format(
-        _fmt_num(cannon.max_distance), cannon.version, cannon.max_tnt), RColor.gray))
+        cannon.default_red_direction, cannon.default_blue_direction), RColor.gray))
+
+    if rom is None:
+        out.append(RText('计算模式  弱加载（Accumulation）\n', RColor.gray))
+        out.append(RText('ROM 状态  未配置（仅弹道计算）\n', RColor.yellow))
+        out.append(RText('说明  {}\n'.format(cannon.rom_missing_reason), RColor.gray))
+    elif isinstance(rom, WeakLoadRom):
+        layer = {'red': '红', 'blue': '蓝'}
+        out.append(RText('计算模式  Accumulation（弱加载）\n', RColor.gray))
+        out.append(RText('ROM 排布  {}\n'.format(rom.describe()), RColor.gray))
+        out.append(RText('ROM 来源  {}\n'.format(rom.provenance), RColor.gray))
+        out.append(RText('实物分层  上层{}  下层{}（每柱上下各一位）\n'.format(
+            layer[rom.upper], layer[rom.lower]), RColor.gray))
+        role_cn = {'standard': '标准', 'multiplier': '倍率', 'direction': '方向'}
+        out.append(RText('物理柱序（从左到右）\n', RColor.gray))
+        runs = []
+        for col in rom.columns:
+            if runs and runs[-1][0]['role'] == col['role']:
+                runs[-1].append(col)
+            else:
+                runs.append([col])
+        for run in runs:
+            role = run[0]['role']
+            numbers = [c['number'] for c in run]
+            span = '柱{}'.format(numbers[0]) if len(numbers) == 1 else '柱{}–{}'.format(numbers[0], numbers[-1])
+            detail = '列标 ' + ' '.join(c['label'] for c in run) if role == 'direction' else ''
+            if role != 'direction':
+                rw = [c['red'] for c in run]
+                bw = [c['blue'] for c in run]
+                weights = str(rw) if rw == bw else '红{} 蓝{}'.format(rw, bw)
+                detail = '权 {}'.format(weights)
+                if role == 'multiplier':
+                    detail += '，每档 ×{}'.format(rom.factor)
+            out.append(RText('  {} {}  {}\n'.format(role_cn[role], span, detail), RColor.gray))
+        labels = [c['label'] for c in rom.columns if c['role'] == 'direction']
+        out.append(RText('方向位对照（红位 + 蓝位合查，四位顺序为红后蓝）\n', RColor.gray))
+        for d in ('North', 'South', 'East', 'West'):
+            row = rom.directions[d]
+            red_text = ' '.join('{}={}'.format(label, bit) for label, bit in zip(labels, row['red']))
+            blue_text = ' '.join('{}={}'.format(label, bit) for label, bit in zip(labels, row['blue']))
+            four = ''.join(map(str, row['red'])) + ''.join(map(str, row['blue']))
+            out.append(RText('  {}  红 {}  蓝 {}  四位 {}\n'.format(
+                d, red_text, blue_text, four), RColor.gray))
+        red_max, blue_max = rom.max_tnt_for('red'), rom.max_tnt_for('blue')
+        out.append(RText('理论最大 TNT  红 {}  蓝 {}\n'.format(red_max, blue_max), RColor.gray))
+        if rom.max_tnt is not None:
+            note = '' if red_max == blue_max == rom.max_tnt else '（仅参考，与按权重算出的容量不同）'
+            out.append(RText('标定参考 MaxTNT {}{}\n'.format(rom.max_tnt, note), RColor.gray))
+    else:
+        out.append(RText('ROM 排布  {}\n'.format(rom.describe()), RColor.gray))
+        if getattr(rom, 'derived_from_bit_template', False):
+            out.append(RText('ROM 来源  计算器配置内嵌 Bit 模板（自动推导）\n', RColor.gray))
+        if 'blue' in rom.layout:
+            out.append(RText('蓝挡位  {}\n'.format(', '.join(map(str, rom.blue_values))), RColor.gray))
+        if 'red' in rom.layout:
+            out.append(RText('红挡位  {}\n'.format(', '.join(map(str, rom.red_values))), RColor.gray))
+        if 'angle' in rom.layout:
+            out.append(RText('打角器  {}\n'.format('  '.join(
+                '{}→{}'.format(k, v) for k, v in sorted(rom.angle.items()))), RColor.gray))
+    max_label = 'MaxTNT(仅参考，弱加载解算不按它截断)' if cannon.is_accumulation else '最大TNT'
+    out.append(RText('偏差上限 {} 格  版本 {}  {} {}\n'.format(
+        _fmt_num(cannon.max_distance), cannon.version, max_label, cannon.max_tnt), RColor.gray))
     out.append(RText('配置来源 {}\n'.format(os.path.basename(cannon.source_file)), RColor.dark_gray))
     if cannon.note:
         out.append(RText(cannon.note, RColor.dark_gray))
@@ -453,18 +604,25 @@ def cmd_reload(src: CommandSource):
 
 
 def cmd_help(src: CommandSource):
-    out = RTextList(RText('[珍珠炮] 指令\n', RColor.gold))
+    # 欢迎页也靠这一条消息显示；不打开聊天栏时客户端只露出最后几行，
+    # 所以开头用一行介绍，之后每条指令和说明写在同一行，整页不超过 10 行。
+    out = RTextList()
+    out.append(RText('【珍珠炮计算器】', RColor.gold))
+    out.append(RText(' 解算红蓝 TNT 与打角器，生成可照摆的 ROM 位串\n', RColor.aqua))
     for cmd, desc in (
+        ('{} help'.format(PREFIX), '打开本页帮助'),
         ('{} calc <炮> <x> <z>'.format(PREFIX), '算地面落点'),
         ('{} calc <炮> <x> <y> <z>'.format(PREFIX), '算 y 截面拦截'),
         ('{} pick <序号>'.format(PREFIX), '选方案出 ROM'),
-        ('{} rom <炮> <红> <蓝> [方向]'.format(PREFIX), '直接生成 ROM'),
+        ('{} rom <炮> <红> <蓝> <方向>'.format(PREFIX), '直接出 ROM（方向写英文）'),
         ('{} list'.format(PREFIX), '看已加载的炮'),
         ('{} info <炮>'.format(PREFIX), '看某门炮的参数'),
         ('{} reload'.format(PREFIX), '重载炮配置'),
     ):
-        out.append(RText('  {}\n'.format(cmd), RColor.aqua))
-        out.append(RText('      {}\n'.format(desc), RColor.gray))
+        out.append(RText(' {} '.format(cmd), RColor.aqua))
+        out.append(RText(' {}'.format(desc), RColor.gray))
+        if cmd != '{} reload'.format(PREFIX):
+            out.append('\n')
     src.reply(out)
 
 
@@ -487,7 +645,9 @@ def register_commands(server: PluginServerInterface):
                     .then(Integer('red')
                           .then(Integer('blue').runs(
                               lambda src, ctx: cmd_rom(src, ctx['cannon'], ctx['red'], ctx['blue'], None))
-                                .then(Text('direction').runs(
+                                # 方向是最后一个参数：用 GreedyText 接收余下文本并自行 strip；
+                                # 只接受 ASCII 英文全称，不猜测中文或其他输入。
+                                .then(GreedyText('direction').runs(
                                     lambda src, ctx: cmd_rom(src, ctx['cannon'], ctx['red'],
                                                              ctx['blue'], ctx['direction'])))))))
         .then(Literal('info')
