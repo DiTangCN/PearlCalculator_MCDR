@@ -16,7 +16,7 @@ MCDReforged 珍珠炮解算插件：在服务器里用指令选炮、给目标�
 
 ## 1. 安装
 
-1. 把 `dist/pearl_calculator_mcdr-1.1.1.mcdr` 丢进 MCDR 的 `plugins/`，`!!MCDR reload plugin`
+1. 把 `dist/pearl_calculator_mcdr-1.2.0.mcdr` 丢进 MCDR 的 `plugins/`，`!!MCDR reload plugin`
 2. 首次加载会自动建目录 `config/pearl_calculator_mcdr/cannons/`
 3. 把炮配置丢进 `cannons/`（见下一节），执行 `!!pc reload`
 4. `!!pc list` 能看到炮名就通了
@@ -31,17 +31,46 @@ MCDReforged 珍珠炮解算插件：在服务器里用指令选炮、给目标�
 
 ## 2. 炮配置怎么写
 
-每门炮需要**两个文件**，都放在 `cannons/` 里：
+把计算器导出的 JSON 放进 `cannons/`，有两种用法：
 
-| 文件 | 内容 | 从哪来 |
+| 用法 | 文件 | 什么时候用 |
 | --- | --- | --- |
-| `XXX.json` | 计算器导出的配置（含四角 TNT 坐标、珍珠初速等） | 计算器「导出配置」，或 `carpet-ftlconfig` 采集 |
-| `XXX.cannon.json` | 炮定义：指向上面那份，补珍珠 x/z 和 ROM 顺序（针对部分 ROM 无序的炮） | 手写，一次就好 |
+| 直接加载 | `XXX.json`：带内嵌 Bit 模板的纯计算器配置 | 红蓝两组各自有序、槽位关于打角器对称；省事，炮名取文件名 |
+| 炮定义 | `XXX.cannon.json` 指向 `XXX.json`，可补珍珠 x/z、ROM 顺序和上限 | 改了名字/坐标，或 ROM 无序、需要显式指定排布 |
 
-插件只认带 `"calculator"` 字段的 JSON 作为炮定义，计算器配置本身会被自动跳过，
-所以两类文件混在同一个目录里没关系。
+### 方式 A：直接放带内嵌 ROM 信息（Bit 模板）的配置
+
+从较新的 PearlCalculatorRS「导出配置 / 分享码」得到的配置，如果带有
+`SideMode`、`RedValues`、`DirectionMasks`（可能还有 `IsRedArrowCenter`），
+就描述了一套**有序、对称**的 ROM。1.2.0 起可直接把它放进 `cannons/` 当一门炮：
+
+- 例：只放 `test.json` → 执行 `!!pc reload` → `!!pc list` 出现 `test`
+- 不用再写炮定义；`!!pc info test` 的 ROM 排布行下会显示
+  `ROM 来源  计算器配置内嵌 Bit 模板（自动推导）`
+- 使用插件默认的 `max_distance`（50 格，含义是允许的偏差上限）等参数；
+  要改名、填珍珠的世界 x/z、放宽上限，写一个**省略 `rom`** 的炮定义指向它即可
+- 计算器配置里没有可用模板时不会静默消失：`!!pc reload` 和控制台日志会说明需要补 `rom` 或使用带模板的导出配置
+- 被炮定义用 `"calculator"` 引用的纯配置只跟随炮定义加载，不会重复变成第二门炮
+
+### 方式 B：写炮定义（`XXX.cannon.json`）
+
+计算器导出的配置和炮定义都放在 `cannons/`，炮定义用 `"calculator"` 指向配置。
+显式写了 `rom` 就**完全以它为准**；省略 `rom` 时会尝试从配置的内嵌 Bit 模板自动推导。
+只想给 `test.json` 放宽上限的例子（省略 `rom`，其余用默认值）：
+
+```json
+{
+  "name": "test",
+  "calculator": "test.json",
+  "pearl_x": 0,
+  "pearl_z": 0,
+  "max_distance": 2000
+}
+```
 
 ### 炮定义字段
+
+以下字段用于炮定义（直接放带模板的纯配置时不需要写）：
 
 ```json
 {
@@ -64,13 +93,14 @@ MCDReforged 珍珠炮解算插件：在服务器里用指令选炮、给目标�
 
 | 字段 | 必填 | 说明 |
 | --- | --- | --- |
-| `name` | 是 | 显示名，也是指令里用的名字（不分大小写） |
+| `name` | 否 | 显示名，也是指令里用的名字（不分大小写）；省略用文件名（去扩展名） |
 | `aliases` | 否 | 别名，方便手打 |
 | `calculator` | 是 | 计算器配置文件名（同目录），或直接内联一份对象 |
-| `pearl_x` / `pearl_z` | 建议 | 珍珠的 x/z 世界坐标。不填则用配置里的（通常是 0,0，会算错目标点） |
-| `rom.layout` | 是 | 三段的先后顺序，见下 |
-| `rom.blue` / `rom.red` | 是 | 挡位列表，**按这门炮 ROM 上开关的物理顺序写** |
-| `rom.angle` | 是 | 打角器两位 → 方向，四组必须给全 |
+| `pearl_x` / `pearl_z` | 建议 | 珍珠的 x/z 世界坐标。不填则用配置里的（通常是 0,0 相对坐标，实战要填） |
+| `rom` | 否 | 显式给出则完全以它为准；省略时从计算器配置的内嵌 Bit 模板推导（见下） |
+| `rom.layout` | 给了 `rom` 时 | 三段的先后顺序，见下 |
+| `rom.blue` / `rom.red` | 给了 `rom` 时 | 挡位列表，**按这门炮 ROM 上开关的物理顺序写** |
+| `rom.angle` | 给了 `rom` 时 | 打角器两位 → 方向，四组必须给全 |
 | `max_distance` | 否 | 偏差上限（格），默认 50 |
 | `max_ticks` | 否 | 最多模拟多少 tick，默认 10000 |
 | `version` | 否 | 珍珠物理版本：`Legacy`(≤1.20.4) / `Post1205`(1.20.5~1.21.1) / `Post1212`(≥1.21.2)，默认 Post1212 |
@@ -94,6 +124,43 @@ layout: ["blue", "angle", "red"]
 > **核对位数**：位串总长必须和你炮上 ROM 的开关数一致。
 > `!!pc info <炮>` 会显示 `蓝11位+角2位+红11位=24位`（Magnolia 是 24 位）。
 > 对不上说明某段的挡位数量或顺序填错了，改 `rom` 里的列表即可，不用动代码。
+
+### 内嵌 Bit 模板（有序对称 ROM）如何自动推导
+
+较新的 PearlCalculatorRS 导出配置 / 分享码会带上 Bit 模板，描述的是
+**红蓝两组各自有序、槽位关于中央打角器镜像对称**的 ROM：同一对称对的挡位值相同。
+
+| 配置字段 | 含义 |
+| --- | --- |
+| `SideMode` | 每侧槽位数；总位数 = 2 × SideMode + 2（打角器两位） |
+| `RedValues` | 按计算器界面顺序导出的挡位数组，长度必须等于 `SideMode` |
+| `DirectionMasks` | 两位打角器位串 → 方向，`00/01/10/11` 四组给全且方向不重复 |
+| `IsRedArrowCenter` | 红组是否在打角器左侧（对应上游的 is_swapped）；省略按 `false` |
+
+推导规则（`RomLayout.from_bit_template`，按位串左→右）：
+
+| IsRedArrowCenter | layout | 红组挡位的物理顺序 | 蓝组挡位的物理顺序 | 打角器 |
+| --- | --- | --- | --- | --- |
+| `false` | blue, angle, red | RedValues 原顺序 | RedValues 的逆序 | DirectionMasks 原样 |
+| `true` | red, angle, blue | RedValues 的逆序 | RedValues 原顺序 | DirectionMasks 原样 |
+
+以 `test.json` 为例：`SideMode=13`、`RedValues=[640,320,120,100,60,40,20,10,5,4,3,2,1]`、
+`IsRedArrowCenter=false`，推导为：
+
+```text
+layout = blue, angle, red
+蓝组（左→右）= 1, 2, 3, 4, 5, 10, 20, 40, 60, 100, 120, 320, 640   （最靠近打角器的是末尾的 640）
+打角器 = 00→North, 01→East, 10→West, 11→South                  （DirectionMasks 原样）
+红组（左→右）= 640, 320, 120, 100, 60, 40, 20, 10, 5, 4, 3, 2, 1   （最靠近打角器的是开头的 640）
+总位数 = 13 + 2 + 13 = 28
+```
+
+注意：
+
+- 字段不全、长度对不上、方向映射不完整等会报明确错误，不猜测。
+- 这只是按上游导出格式推导，**不能保证符合每门炮的实际物理布线**。显式 `rom` 永远优先；
+  炮如果 ROM 无序、红蓝交错或打角器位置不同，请写显式 `rom`。
+- 自动推导结果务必用 `!!pc info <炮>` 核对位数，并像往常一样在服务器实测。
 
 ---
 
@@ -144,7 +211,9 @@ ROM 01000100000 10 00000000000  (24 位)
 
 | 症状 | 原因 | 处理 |
 | --- | --- | --- |
-| `!!pc list` 里没有炮 | 文件没被识别 | 确认是 `.json`、含 `"calculator"` 字段；看控制台 `炮配置加载失败：...` |
+| `!!pc list` 里没有炮 | 文件没被识别或配置不合法 | 带内嵌 Bit 模板的纯配置可直接加载，否则要有含 `"calculator"` 的炮定义；看控制台 `炮配置加载失败：...` |
+| 提示 `未加载——这是计算器配置，但没有可取用的内嵌 Bit 模板` | 纯配置没有模板字段，无法推导 ROM | 换带模板的导出配置，或写带 `calculator` 和显式 `rom` 的炮定义 |
+| 提示 `炮定义省略了 rom，而计算器配置没有可用的内嵌 Bit 模板` | 炮定义和配置都没有给出 ROM 信息 | 给炮定义补 `rom`，或换带模板的配置 |
 | 提示 `找不到计算器配置` | `calculator` 写的文件名不对 | 文件名要和 `cannons/` 里的实际文件名一致（含大小写） |
 | `解算没有可行方案` | 目标太远/偏差上限太小 | 加大 `max_distance`，或先确认珍珠 x/z 填对了 |
 | 结果明显不对（差几千格） | 珍珠 x/z 没填，或填反了 | `!!pc info <炮>` 看 `珍珠位置` |
@@ -200,6 +269,7 @@ PearlCalculator_MCDR/
 ├── examples/                可直接抄的示例（Magnolia-640FTL）
 ├── tests/
 │   ├── stub/                最小 MCDR API 替身，本地跑命令链路用
+│   ├── fixtures/test.json   内嵌有序对称 ROM 的回归样例（原始导出配置）
 │   ├── test_plugin.py       端到端测试：加载 → 解算 → 选方案 → 出 ROM
 │   └── try_calc.py          单独跑一次解算，看数值
 ├── docs/

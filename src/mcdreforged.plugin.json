@@ -1,6 +1,6 @@
 {
   "id": "pearl_calculator_mcdr",
-  "version": "1.1.1",
+  "version": "1.2.0",
   "name": "PearlCalculator_MCDR",
   "description": {
     "en_us": "In-game pearl cannon solver: compute trajectories from a cannon's config, list feasible TNT setups, and output the ROM bit string for the cannon you picked",

@@ -1,8 +1,11 @@
 """珍珠炮配置的加载与校验。
 
-运维把两份东西丢进 config/pearl_calculator_mcdr/cannons/ 目录：
-1. 计算器导出的配置 JSON（PearlCalculatorRS 的 "导出配置" / 分享码解出来的那份）
-2. 一份同名或任意的"炮定义" JSON，指向 1，并补充珍珠坐标和 ROM 排布
+运维把文件丢进 config/pearl_calculator_mcdr/cannons/ 目录，有两种用法：
+1. 只有一份计算器导出的配置 JSON（PearlCalculatorRS 的 "导出配置" / 分享码解出来的那份）：
+   若它内嵌了 Bit 模板（SideMode/RedValues/DirectionMasks/IsRedArrowCenter），
+   且 ROM 是有序对称的，可直接作为一门炮加载，炮名取文件名。
+2. 一份"炮定义" JSON 指向计算器配置，并补充珍珠 x/z 和 ROM 排布；
+   炮定义省略 rom 时也可从配置的内嵌 Bit 模板自动推导，显式 rom 始终优先。
 
 炮定义 JSON 结构（见 README 的示例）：
 {
@@ -111,6 +114,96 @@ class RomLayout:
         if "angle" in layout and len(self.angle) != 4:
             raise CannonError("rom.layout 含 angle，rom.angle 必须给全 00/01/10/11 四种")
 
+        # 显式 rom 为 False；从计算器配置内嵌的 Bit 模板推导时为 True
+        self.derived_from_bit_template = False
+
+    @classmethod
+    def from_bit_template(cls, cfg: dict) -> Optional["RomLayout"]:
+        """从 PearlCalculatorRS 配置内嵌的 Bit 模板推导有序对称 ROM。
+
+        上游导出配置时：SideMode 是每侧槽位数；RedValues 是按界面顺序
+        side_values.rev() 导出的挡位；DirectionMasks 是两位打角器位串到方向；
+        IsRedArrowCenter 实际对应 is_swapped（红组是否在左侧）。
+        每侧槽位关于打角器镜像对称，同一对称对的值相同。
+
+        配置里完全没有模板字段时返回 None（普通计算器配置）；
+        模板不完整或不合法时抛 CannonError，不猜。
+        """
+        if not isinstance(cfg, dict):
+            return None
+        side_mode = _pick(cfg, "SideMode")
+        values_raw = _pick(cfg, "RedValues")
+        masks_raw = _pick(cfg, "DirectionMasks")
+        swapped_raw = _pick(cfg, "IsRedArrowCenter")
+
+        # 有的导出文件会带空的模板默认值，这些都不算“配置了 ROM”
+        if side_mode in (None, 0) and not values_raw and not masks_raw:
+            return None
+
+        missing = []
+        if side_mode is None:
+            missing.append("SideMode")
+        if values_raw is None:
+            missing.append("RedValues")
+        if masks_raw is None:
+            missing.append("DirectionMasks")
+        if missing:
+            raise CannonError("内嵌 Bit 模板不完整，缺少：" + "、".join(missing))
+
+        if isinstance(side_mode, bool) or not isinstance(side_mode, int) or side_mode <= 0:
+            raise CannonError(f"内嵌 Bit 模板的 SideMode 必须是正整数，收到 {side_mode!r}")
+        if not isinstance(values_raw, list):
+            raise CannonError("内嵌 Bit 模板的 RedValues 必须是数组")
+        if len(values_raw) != side_mode:
+            raise CannonError(
+                f"内嵌 Bit 模板的 SideMode={side_mode}，但 RedValues 有 {len(values_raw)} 个挡位，两者必须一致"
+            )
+        values: List[int] = []
+        for i, v in enumerate(values_raw):
+            if isinstance(v, bool) or not isinstance(v, int) or v <= 0:
+                raise CannonError(f"内嵌 Bit 模板的 RedValues[{i}] 必须是正整数，收到 {v!r}")
+            values.append(v)
+
+        if not isinstance(masks_raw, dict):
+            raise CannonError("内嵌 Bit 模板的 DirectionMasks 必须是对象")
+        masks = {str(k): str(v) for k, v in masks_raw.items()}
+        if set(masks) != {"00", "01", "10", "11"}:
+            raise CannonError("内嵌 Bit 模板的 DirectionMasks 必须恰好给全 00/01/10/11 四种")
+        cn_dirs = {"北": "North", "南": "South", "东": "East", "西": "West"}
+        dirs = [cn_dirs.get(v, v) for v in masks.values()]
+        if sorted(dirs) != sorted(VALID_DIRECTIONS):
+            raise CannonError("内嵌 Bit 模板的 DirectionMasks 四个映射必须分别指向 North/South/East/West")
+
+        # 旧导出可能没有这个字段，默认 false
+        swapped = False if swapped_raw is None else swapped_raw
+        if not isinstance(swapped, bool):
+            raise CannonError(f"内嵌 Bit 模板的 IsRedArrowCenter 必须是 true/false，收到 {swapped_raw!r}")
+
+        # 来源：pearl_calculator_ui 的 BitInputSection / BitResultSection 与
+        # pearl_calculator_utils/config.rs 的 build_export_config。
+        # 左→右 = topDisplay + 打角器两位 + botDisplay；
+        # topDisplay = V，botDisplay = reversed(V)，导出的 RedValues = reversed(V)。
+        original = list(values)
+        if swapped:
+            # 红组在左：红 = reversed(RedValues)=V，蓝 = RedValues=reversed(V)
+            layout = ["red", "angle", "blue"]
+            red_values = list(reversed(original))
+            blue_values = original
+        else:
+            # 蓝组在左：蓝 = reversed(RedValues)=V，红 = RedValues=reversed(V)
+            layout = ["blue", "angle", "red"]
+            blue_values = list(reversed(original))
+            red_values = original
+
+        result = cls({
+            "layout": layout,
+            "blue": blue_values,
+            "red": red_values,
+            "angle": masks,
+        })
+        result.derived_from_bit_template = True
+        return result
+
     @property
     def total_bits(self) -> int:
         n = 0
@@ -211,7 +304,18 @@ class Cannon:
         if self.version not in ("Legacy", "Post1205", "Post1212"):
             raise CannonError(f"version 只能是 Legacy/Post1205/Post1212，收到 {self.version!r}")
 
-        self.rom = RomLayout(data.get("rom") or {})
+        # 显式 rom 永远优先（有些炮的物理排布和配置里的模板并不一样）
+        explicit_rom = data.get("rom")
+        if explicit_rom:
+            self.rom = RomLayout(explicit_rom)
+        else:
+            rom = RomLayout.from_bit_template(cfg)
+            if rom is None:
+                raise CannonError(
+                    "炮定义省略了 rom，而计算器配置没有可用的内嵌 Bit 模板"
+                    "（SideMode/RedValues/DirectionMasks）；请补全 rom，或使用带 Bit 模板的导出配置"
+                )
+            self.rom = rom
         self.note = str(data.get("note") or "")
 
     # --- calc_core 需要的接口 ---
@@ -230,12 +334,19 @@ class Cannon:
 
 
 def load_cannons(directory: str, defaults: Optional[dict] = None) -> tuple[Dict[str, Cannon], List[str]]:
-    """扫描目录，返回 (炮表, 错误列表)。单个文件坏掉不影响其它炮加载。"""
+    """扫描目录，返回 (炮表, 错误列表)。单个文件坏掉不影响其它炮加载。
+
+    支持三种放置方式：
+    - 带 "calculator" 的炮定义；
+    - 把带内嵌 Bit 模板的纯计算器配置直接当炮（炮名取文件名去扩展名）；
+    - 炮定义和它引用的纯计算器配置同目录混放（被引用的配置不重复当炮）。
+    """
     cannons: Dict[str, Cannon] = {}
     errors: List[str] = []
     if not os.path.isdir(directory):
         return cannons, [f"目录不存在：{directory}"]
 
+    entries = []
     for fname in sorted(os.listdir(directory)):
         if not fname.lower().endswith(".json"):
             continue
@@ -243,15 +354,42 @@ def load_cannons(directory: str, defaults: Optional[dict] = None) -> tuple[Dict[
         try:
             with open(path, "r", encoding="utf-8") as f:
                 data = json.load(f)
-            if not isinstance(data, dict) or "calculator" not in data:
-                # 计算器配置本身也放在这个目录里，跳过它们而不是报错
-                continue
-            cannon = Cannon(path, data, defaults)
+        except json.JSONDecodeError as e:
+            errors.append(f"{fname}: JSON 语法错误 ({e})")
+        except Exception as e:
+            errors.append(f"{fname}: {type(e).__name__}: {e}")
+        else:
+            if isinstance(data, dict):
+                entries.append((fname, path, data))
+
+    # 第一遍：找出所有炮定义引用的计算器配置，避免同一门炮被加载两次。
+    referenced = set()
+    for fname, path, data in entries:
+        target = data.get("calculator")
+        if isinstance(target, str):
+            referenced.add(os.path.normcase(os.path.abspath(
+                os.path.join(os.path.dirname(path), target))))
+
+    # 第二遍：按文件名顺序加载。
+    for fname, path, data in entries:
+        try:
+            if "calculator" in data:
+                cannon = Cannon(path, data, defaults)
+            else:
+                if os.path.normcase(os.path.abspath(path)) in referenced:
+                    # 炮定义引用的纯计算器配置，跟随炮定义加载即可
+                    continue
+                if RomLayout.from_bit_template(data) is None:
+                    errors.append(
+                        f"{fname}: 未加载——这是计算器配置，但没有可取用的内嵌 Bit 模板。请添加含 "
+                        f"calculator 与 rom 的炮定义，或导出带 SideMode/RedValues/DirectionMasks 的配置"
+                    )
+                    continue
+                # 纯计算器配置直接作为炮：名字取文件名去扩展名，rom 从内嵌模板推导
+                cannon = Cannon(path, {"calculator": fname}, defaults)
             if not cannon.enabled:
                 continue
             cannons[cannon.name] = cannon
-        except json.JSONDecodeError as e:
-            errors.append(f"{fname}: JSON 语法错误 ({e})")
         except CannonError as e:
             errors.append(f"{fname}: {e}")
         except Exception as e:  # 兜底，避免一个坏文件让整个插件加载失败

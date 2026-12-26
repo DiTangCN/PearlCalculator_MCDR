@@ -1,7 +1,7 @@
 # PearlCalculator_MCDR 技术手册
 
 > 面向：要改代码、排查算错、加功能的人。只讲**当前实现**，不是需求文档。
-> 对应版本：1.1.1。代码量约 1.8k 行（插件 1.55k + 测试 0.5k），全部读完约 1 小时。
+> 对应版本：1.2.0。代码量约 2.0k 行（插件约 1.7k + 测试约 0.6k），全部读完约 1 小时。
 
 目录：[1 背景](#1-背景与术语) · [2 架构](#2-总体架构) · [3 物理模型](#3-物理模型精度与边界) ·
 [4 求解算法](#4-求解算法) · [5 ROM 编码](#5-rom-编码) · [6 配置系统](#6-配置系统) ·
@@ -63,8 +63,8 @@
  config/pearl_calculator_mcdr/               聊天栏（RText）
    config.json    插件配置                     · 方案列表
    cannons/                                    · ROM 位串（可点击复制）
-     XXX.json            计算器导出的配置
-     XXX.cannon.json     炮定义
+     XXX.json            计算器导出的配置（带内嵌 Bit 模板时可直接作为炮）
+     XXX.cannon.json     可选的炮定义（显式 rom 优先；省略时回退内嵌模板）
 ```
 
 ### 模块职责
@@ -72,7 +72,7 @@
 | 文件 | 行数 | 职责 | 依赖 MCDR？ |
 | --- | --- | --- | --- |
 | `calc_core.py` | ~676 | 弹道物理、求解、验证 | 否 |
-| `cannon_data.py` | ~259 | 读配置、容错取值、校验、构造 `Cannon` / `RomLayout` | 否 |
+| `cannon_data.py` | ~398 | 读配置、容错取值、校验、构造 `Cannon` / `RomLayout`，从内嵌 Bit 模板推导 ROM | 否 |
 | `rom.py` | ~118 | 挡位拆解、拼位串、生成可渲染结构 | 否 |
 | `__init__.py` | ~496 | MCDR 生命周期、指令、会话、渲染 | 是 |
 
@@ -342,18 +342,59 @@ motion0 = pearl_motion + r·red_vec + b·blue_vec + v·vert_vec
 
 ### 5.1 数据模型
 
-`RomLayout`（由炮定义的 `rom` 字段构造）：
+`RomLayout`（由炮定义的 `rom` 字段构造，或在省略 `rom` 时由 `from_bit_template()` 推导）：
 
 | 属性 | 说明 |
 | --- | --- |
 | `layout` | 段顺序，例如 `["blue","angle","red"]`，段内连续，每段只能出现一次 |
 | `blue_values` / `red_values` | 按**物理 ROM 顺序**排列的挡位值 |
 | `angle` | `{"00": "West", "10": "East", ...}`，必须 4 组全给（如果 layout 含 angle） |
+| `derived_from_bit_template` | 显式 `rom` 为 False；从计算器配置的内嵌 Bit 模板推导时为 True |
 
 `total_bits` = 各段长度之和（angle 固定 2 位）。`describe()` 输出人类可读的
 `蓝11位+角2位+红11位=24位`，`!!pc info` 和日志里用。
+`derived_from_bit_template=True` 时，`!!pc info` 额外显示「ROM 来源  计算器配置内嵌 Bit 模板（自动推导）」。
 
-### 5.2 挡位拆解
+### 5.2 从内嵌 Bit 模板推导（有序对称 ROM）
+
+新版的 PearlCalculatorRS 计算器配置（导出配置 / 分享码）可能内嵌一套 Bit 模板：
+`SideMode`（每侧槽位数）、`RedValues`（按界面顺序导出的挡位数组）、
+`DirectionMasks`（两位打角器位串 → 方向）和可选的 `IsRedArrowCenter`。
+它对应**红蓝两组各自有序、槽位关于中央打角器镜像对称（同一对称对挡位值相同）**的 ROM。
+
+`RomLayout.from_bit_template(cfg)` 的读取与校验：
+
+1. 完全没有模板字段（`SideMode` 缺失或为 0，且 `RedValues`、`DirectionMasks` 为空）→ 返回 `None`。
+2. 只要出现部分模板字段，缺 `SideMode/RedValues/DirectionMasks` 任一 → 报
+   `内嵌 Bit 模板不完整，缺少：…`，不猜。
+3. `SideMode` 必须是正整数；`RedValues` 必须是长度等于 `SideMode` 的正整数数组，否则报错。
+4. `DirectionMasks` 必须是对象，键恰好为 `00/01/10/11`，四个方向去重后恰好是
+   `North/South/East/West`（也接受中文方向，构造时规范化）。
+5. `IsRedArrowCenter` 缺省按 False；给了就必须是 JSON 布尔值。
+6. 按上游 `build_export_config` / `BitInputSection` / `BitResultSection` 的语义推导：
+
+| IsRedArrowCenter | layout（左→右） | 红组挡位（物理左→右） | 蓝组挡位（物理左→右） | angle |
+| --- | --- | --- | --- | --- |
+| false | blue, angle, red | `RedValues` 原顺序 | `reversed(RedValues)` | `DirectionMasks` 原样 |
+| true（上游 is_swapped） | red, angle, blue | `reversed(RedValues)` | `RedValues` 原顺序 | `DirectionMasks` 原样 |
+
+上游前端里 `topDisplay=V`、`botDisplay=reversed(V)`，导出时 `RedValues=reversed(V)`；
+因此默认蓝组在左时，蓝组是 `RedValues` 的逆序，而红组保持 `RedValues` 原顺序。
+两侧关于打角器镜像对称，所以靠近打角器的槽位在两组中取相同的最大值。
+
+**样例 `test.json`**：`SideMode=13`、`RedValues=[640,320,120,100,60,40,20,10,5,4,3,2,1]`、
+`IsRedArrowCenter=false`、`DirectionMasks={"10":"West","11":"South","00":"North","01":"East"}`，结果：
+
+- layout = `["blue","angle","red"]`，总位数 13 + 2 + 13 = **28**
+- `blue_values = [1,2,3,4,5,10,20,40,60,100,120,320,640]`
+- `angle = {"10":"West","11":"South","00":"North","01":"East"}`
+- `red_values = [640,320,120,100,60,40,20,10,5,4,3,2,1]`
+- `!!pc rom test 0 1 东` 的分段位串为 `1000000000000 01 0000000000000`（`pick` 输出的分段串带空格；`flat` 为连续 28 位）
+
+**边界**：推导只依赖导出格式，不能保证每门炮的物理布线都与之相符；
+显式 `rom` 永远优先。ROM 无序、红蓝交错或打角器位置不同的炮必须显式写 `rom`。
+
+### 5.3 挡位拆解
 
 `decompose(count, values)` 是**子集和动态规划**：`dp[s] = (位数, 下标元组)`，
 要求每个挡位至多用一次；目标是最少位数；位数相同时取字典序更小（更靠前）的下标元组。
@@ -364,7 +405,7 @@ motion0 = pearl_motion + r·red_vec + b·blue_vec + v·vert_vec
 
 `decomposition_text(count, values)` 把结果渲染成 `20+1`（按数值从大到小），给聊天栏看。
 
-### 5.3 拼装
+### 5.4 拼装
 
 `build(rom, red, blue, direction, vertical=0)`：
 
@@ -374,7 +415,7 @@ motion0 = pearl_motion + r·red_vec + b·blue_vec + v·vert_vec
    angle 段取 `rom.angle_bits_for(direction)` 的两个字符
 4. 返回 `RomResult`：`sections`、`flat`（全串无分隔）、`grouped`（段间空格）
 
-### 5.4 示例（Magnolia，方案 1）
+### 5.5 示例（Magnolia，方案 1）
 
 ```
 蓝 21 → decompose → 20 + 1 → 下标 5,1
@@ -395,12 +436,25 @@ flat  = 01000100000 10 00000000000   (24 位)
 config/pearl_calculator_mcdr/
 ├── config.json                插件配置（MCDR 自动生成，带默认值）
 └── cannons/                   可配置（config.cannon_dir）
-    ├── Magnolia-640FTL.json            计算器导出的配置（无 "calculator" 字段，被跳过）
-    └── Magnolia-640FTL.cannon.json     炮定义（含 "calculator" 字段）
+    ├── test.json                       带内嵌 Bit 模板的纯计算器配置 → 直接加载为炮 test
+    ├── Magnolia-640FTL.json            被炮定义引用的计算器配置 → 不重复加载
+    └── Magnolia-640FTL.cannon.json     炮定义（含 "calculator" 字段和显式 rom）
 ```
 
-- 计算器配置和炮定义混放；加载时只处理含 `"calculator"` 的 JSON，其余静默跳过。
-- 注释：标准 JSON，不能写注释；`note` 字段可以当备注。
+`load_cannons(directory, defaults)` 是两遍扫描，单个文件出错只进 `errors`，不影响其他炮：
+
+1. 第一遍读目录下全部 `.json`（按文件名排序），JSON 语法错误等直接收集；只保留顶层为对象的条目。
+2. 再遍历条目，找出所有含字符串 `calculator` 的炮定义，用
+   `os.path.normcase(os.path.abspath(os.path.join(os.path.dirname(path), target)))` 记入 `referenced`。
+3. 第二遍按文件名加载：
+   - 顶层含 `"calculator"`（即使不是字符串也按炮定义处理）→ `Cannon(path, data, defaults)`；
+     省略 `rom`（或 `rom` 为空对象）时回退 `RomLayout.from_bit_template(cfg)`，推导失败抛明确的 `CannonError`。
+   - 纯计算器配置且其绝对路径在 `referenced` 中 → `continue`，避免同一门炮重复加载。
+   - 未被引用的纯配置 → 用 `RomLayout.from_bit_template(data)` 探测；返回 `None` 表示没有可用模板，
+     在 `errors` 里记一条「未加载——这是计算器配置，但没有可取用的内嵌 Bit 模板…」并跳过（不再静默消失）。
+     有模板则 `Cannon(path, {"calculator": fname}, defaults)`：炮名取文件名去扩展名，ROM 自动推导。
+   - `enabled: false` 跳过；成功加载按 `cannon.name` 放入结果字典（重名时后者覆盖，这是既有行为）。
+4. 注释：标准 JSON，不能写注释；`note` 字段可以当备注。
 
 ### 6.2 炮定义字段
 
@@ -410,6 +464,10 @@ config/pearl_calculator_mcdr/
 - `aliases` 逐个小写匹配；`matches()` 大小写不敏感。
 - `enabled: false` 跳过该炮。
 - `calculator` 可以是同目录文件名，也可以是内联对象。
+- `rom` 可选：显式给出则完全以它为准（`derived_from_bit_template=False`）；省略时从配置内嵌 Bit 模板推导（见 5.2）。
+- 直接加载的纯配置炮名取文件名；`pearl_x/pearl_z` 取配置里的 `Pearl.Position.x/z`（通常为 0）；
+  `max_distance/max_ticks/version` 使用插件默认值（默认 50 格 / 10000 tick / Post1212），
+  纯配置本身不能设置这些；要覆盖就写一个省略 `rom` 的炮定义指向它。
 - `version` 只能是 `Legacy / Post1205 / Post1212`，否则报错。
 - `max_tnt` 缺省取计算器配置的 `MaxTNT`（缺省 1280）。
 - `max_distance / max_ticks / version` 缺省来自插件 `config.json` 的 `default_*`。
@@ -436,6 +494,13 @@ config/pearl_calculator_mcdr/
 | rom 结构错 | `rom.layout 必须是非空数组` / `未知段` / `重复段` |
 | layout 含 blue/red 但列表空 | `没给 rom.blue 挡位列表` |
 | angle 不全或方向非法 | `rom.angle 必须给全...` / `方向非法` |
+| 模板字段缺失 | `内嵌 Bit 模板不完整，缺少：...` |
+| SideMode 非正整数 | `内嵌 Bit 模板的 SideMode 必须是正整数` |
+| RedValues 非数组/长度不符/值非法 | `RedValues 必须是数组` / `SideMode=...与 RedValues...必须一致` / `RedValues[i] 必须是正整数` |
+| DirectionMasks 非对象/缺项/方向重复或非法 | `DirectionMasks 必须是对象` / `必须恰好给全...` / `四个映射必须分别指向...` |
+| IsRedArrowCenter 非布尔 | `IsRedArrowCenter 必须是 true/false` |
+| 炮定义省略 rom 且配置无模板 | `炮定义省略了 rom，而计算器配置没有可用的内嵌 Bit 模板...` |
+| 纯配置无模板（非报错而是跳过提示） | `未加载——这是计算器配置，但没有可取用的内嵌 Bit 模板...` |
 | version 非法 | `version 只能是 Legacy/Post1205/Post1212` |
 
 **单个文件坏掉不会影响其他炮**：`load_cannons` 捕获异常，收集到 `errors` 列表，
@@ -598,6 +663,7 @@ Literal('!!pc').requires(permission)
 | 8 | 权限：低权限不能 reload；高权限能 reload 且不依赖 `get_server()` |
 | 9 | `decompose` 边界：21→20+1、6 在 [4,3] 无解、7=4+3、0→空 |
 | 10 | 元数据 id/版本一致、`name` 为字符串、`description` 类型合法；1.0 旧目录自动迁移且旧文件保留 |
+| 11 | 内嵌 Bit 模板回归（样例 `tests/fixtures/test.json`）：纯配置直接加载为炮 `test`、自动推导 28 位、红蓝挡位顺序、`info` 来源提示、`rom` 输出分段位串；用可达目标 `20 114 -20` 跑 `calc` + `pick` 端到端也输出 28 位；包装省略 rom 回退且不重复加载、显式 rom 优先、swap=true 时 red/angle/blue 与逆序、缺字段/长度不符/缺方向映射/非布尔报错、无模板纯配置明确提示且省略 rom 的包装只报包装错 |
 
 ### 9.3 与 WASM 对拍（开发期方法，仓库不含脚本）
 
@@ -630,10 +696,10 @@ const r = calculate_tnt_amount({ ...同上 input，Space3D 用 {x,y,z} 小写...
 ### 加一门炮（不改代码）
 
 1. 计算器里导出配置 → 放到 `config/pearl_calculator_mcdr/cannons/XXX.json`
-2. 复制 `examples/Magnolia-640FTL.cannon.json` 改成 `XXX.cannon.json`：
-   改 `name/aliases/calculator/pearl_x/pearl_z/rom.*`
-3. `!!pc reload` → `!!pc info XXX` 核对位数、挡位表
-4. `!!pc calc XXX <目标>` 试一发
+2. 若配置带内嵌 Bit 模板且你的炮是有序对称 ROM：直接 `!!pc reload`，炮名取文件名（去扩展名），跳到第 4 步。
+3. 否则复制 `examples/Magnolia-640FTL.cannon.json` 改成 `XXX.cannon.json`，改
+   `name/aliases/calculator/pearl_x/pearl_z/rom.*`（也可省略 `rom` 让带模板的配置自动推导）。
+4. `!!pc info XXX` 核对位数、挡位表与 ROM 来源 → `!!pc calc XXX <目标>` 在服务器实测。
 
 ### 加一门不同排布的炮
 
@@ -667,7 +733,9 @@ const r = calculate_tnt_amount({ ...同上 input，Space3D 用 {x,y,z} 小写...
 
 | 现象 | 最可能的原因 | 看哪里 |
 | --- | --- | --- |
-| `!!pc list` 没有炮 | 文件缺 `"calculator"` 字段 / 不是 `.json` / `enabled:false` | 控制台 `炮配置加载失败` |
+| `!!pc list` 没有炮 | 不是 `.json` / 纯配置没有内嵌 Bit 模板且没有炮定义 / `enabled:false` / 配置不合法 | 控制台 `炮配置加载失败`；纯配置无模板提示看 6.1 |
+| 提示 `未加载——这是计算器配置，但没有可取用的内嵌 Bit 模板` | 纯配置缺少 `SideMode/RedValues/DirectionMasks` | 换带模板的导出配置，或写带 `calculator` 与 `rom` 的炮定义（6.1、5.2） |
+| `!!pc info` 显示「内嵌 Bit 模板（自动推导）」但位数/顺序不对 | 该炮物理布线与导出模板不一致，或配置并非红蓝两组有序对称 | 写显式 `rom` 覆盖（5.2） |
 | 提示 `找不到计算器配置` | `calculator` 文件名或路径错 | `cannons/` 目录 |
 | `解算没有可行方案` | 目标超出射程、`max_distance` 太小、珍珠 x/z 填错 | `!!pc info` 的珍珠位置；放宽 `max_distance` |
 | 结果整体偏移 | `pearl_x/pearl_z` 填反或没填 | 同上 |

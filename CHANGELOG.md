@@ -2,6 +2,22 @@
 
 版本号遵循语义化：`主版本.次版本.修订号`。每次交付都带版本号，`.mcdr` 文件名里能直接看出来。
 
+## 1.2.0 — 2026-12-26
+
+- 支持把带内嵌有序对称 ROM 的 PearlCalculatorRS 纯计算器配置（导出配置 / 分享码）直接放进 `cannons/`：
+  配置内含 `SideMode`、`RedValues`、`DirectionMasks`（及可选的 `IsRedArrowCenter`）时，自动推导红蓝两组挡位顺序、
+  打角器映射和位数并作为一门炮加载，炮名取文件名（去扩展名）；不用再额外写炮定义
+- 炮定义省略 `rom` 时也回退到配置的内嵌 Bit 模板；显式 `rom` 永远优先，原有 Magnolia 示例行为不变
+- 推导规则按上游导出格式：`IsRedArrowCenter=false` → `blue, angle, red`，蓝组为 `RedValues` 逆序、红组为原顺序；
+  `true` → `red, angle, blue`，红组为逆序、蓝组为原顺序；`DirectionMasks` 原样作为打角器两位映射；
+  总位数 = 两侧槽位数 × 2 + 2（`test.json` 为 13 + 2 + 13 = 28 位）
+- 模板不完整或不合法时给出明确错误，不猜测；被炮定义引用的纯配置不再重复加载；
+  没有模板的纯计算器配置不再静默跳过，而是提示需要补 `rom` 或使用带模板的配置
+- `!!pc info` 对自动推导的炮额外显示 `ROM 来源  计算器配置内嵌 Bit 模板（自动推导）`
+- 测试新增第 [11] 组：用 `tests/fixtures/test.json` 原始配置验证直接加载、28 位 ROM、info/rom、解算与 pick 端到端，
+  以及包装省略 `rom` 回退、显式 `rom` 优先、swap=true、模板字段错误和无模板提示
+- 文档更新：README 补充直接加载方式、模板推导规则与排错；技术手册同步配置系统、模型与测试清单
+
 ## 1.1.1 — 2026-12-26
 
 - 修复 1.1.0 在 MCDR 2.15.7 上无法加载：`mcdreforged.plugin.json` 的 `name` 必须是字符串，

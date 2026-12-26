@@ -25,7 +25,7 @@ from . import calc_core, rom as rom_mod
 from .cannon_data import Cannon, CannonError, load_cannons
 
 PLUGIN_ID = 'pearl_calculator_mcdr'
-PLUGIN_VERSION = '1.1.1'
+PLUGIN_VERSION = '1.2.0'
 PREFIX = '!!pc'
 
 DIR_CN = {'North': '北', 'South': '南', 'East': '东', 'West': '西'}
@@ -425,6 +425,8 @@ def cmd_info(src: CommandSource, cannon_token: str):
         LAYOUT_CN.get(cannon.default_red_direction, cannon.default_red_direction),
         LAYOUT_CN.get(cannon.default_blue_direction, cannon.default_blue_direction)), RColor.gray))
     out.append(RText('ROM 排布  {}\n'.format(rom.describe()), RColor.gray))
+    if getattr(rom, 'derived_from_bit_template', False):
+        out.append(RText('ROM 来源  计算器配置内嵌 Bit 模板（自动推导）\n', RColor.gray))
     if 'blue' in rom.layout:
         out.append(RText('蓝挡位  {}\n'.format(', '.join(map(str, rom.blue_values))), RColor.gray))
     if 'red' in rom.layout:
