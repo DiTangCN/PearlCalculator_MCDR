@@ -16,7 +16,7 @@ MCDReforged 珍珠炮解算插件：在服务器里用指令选炮、给目标�
 
 ## 1. 安装
 
-1. 把 `dist/pearl_calculator_mcdr-1.1.0.mcdr` 丢进 MCDR 的 `plugins/`，`!!MCDR reload plugin`
+1. 把 `dist/pearl_calculator_mcdr-1.1.1.mcdr` 丢进 MCDR 的 `plugins/`，`!!MCDR reload plugin`
 2. 首次加载会自动建目录 `config/pearl_calculator_mcdr/cannons/`
 3. 把炮配置丢进 `cannons/`（见下一节），执行 `!!pc reload`
 4. `!!pc list` 能看到炮名就通了

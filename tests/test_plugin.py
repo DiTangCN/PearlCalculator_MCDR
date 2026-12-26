@@ -182,6 +182,14 @@ def main():
     check('插件 id 为 pearl_calculator_mcdr', meta['id'] == 'pearl_calculator_mcdr', meta['id'])
     check('元数据版本与代码一致', meta['version'] == pearl_calculator_mcdr.PLUGIN_VERSION,
           '%s vs %s' % (meta['version'], pearl_calculator_mcdr.PLUGIN_VERSION))
+    # 回归：MCDR 2.15.7 的 Metadata 只允许 name 是 str，写成语言字典会在加载阶段抛 TypeError
+    check('元数据 name 是字符串', isinstance(meta.get('name'), str), repr(meta.get('name')))
+    desc_ok = isinstance(meta.get('description'), str) or (
+        isinstance(meta.get('description'), dict)
+        and all(isinstance(k, str) and isinstance(v, str) for k, v in meta['description'].items()))
+    check('元数据 description 类型合法', desc_ok, repr(meta.get('description')))
+    check('元数据 author 是非空字符串列表', isinstance(meta.get('author'), list) and len(meta['author']) > 0
+          and all(isinstance(a, str) for a in meta['author']), repr(meta.get('author')))
 
     # 模拟 1.0.x 的老服：数据目录是 config/pearl_calculator_mcdr，旧目录 config/pearl_cannon/cannons 有文件
     root = tempfile.mkdtemp(prefix='pc_migrate_')

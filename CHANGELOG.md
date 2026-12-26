@@ -2,6 +2,14 @@
 
 版本号遵循语义化：`主版本.次版本.修订号`。每次交付都带版本号，`.mcdr` 文件名里能直接看出来。
 
+## 1.1.1 — 2026-12-26
+
+- 修复 1.1.0 在 MCDR 2.15.7 上无法加载：`mcdreforged.plugin.json` 的 `name` 必须是字符串，
+  不能写成语言字典，否则启动时报 `TypeError: Except type <class 'str'>, but found type <class 'dict'>`
+  （2.15.7 的 `metadata.py` 第 107 行只校验 `name`；`description` 仍保留中英双语字典）
+- `name` 定为 `PearlCalculator_MCDR`，与项目名一致
+- 测试补元数据字段类型校验（`name` 为字符串；`description` 为字符串或「语言 → 字符串」字典）
+
 ## 1.1.0 — 2026-12-22
 
 项目更名为 **PearlCalculator_MCDR**，准备公开到 GitHub。

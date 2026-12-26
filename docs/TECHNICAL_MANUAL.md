@@ -1,7 +1,7 @@
 # PearlCalculator_MCDR 技术手册
 
 > 面向：要改代码、排查算错、加功能的人。只讲**当前实现**，不是需求文档。
-> 对应版本：1.1.0。代码量约 1.8k 行（插件 1.55k + 测试 0.5k），全部读完约 1 小时。
+> 对应版本：1.1.1。代码量约 1.8k 行（插件 1.55k + 测试 0.5k），全部读完约 1 小时。
 
 目录：[1 背景](#1-背景与术语) · [2 架构](#2-总体架构) · [3 物理模型](#3-物理模型精度与边界) ·
 [4 求解算法](#4-求解算法) · [5 ROM 编码](#5-rom-编码) · [6 配置系统](#6-配置系统) ·
@@ -532,6 +532,9 @@ Literal('!!pc').requires(permission)
    `(source, context)`。本地桩要模拟这一点，否则测试里会出现"参数多了一个"。
 4. **`RColor` 成员全小写**；`Serializable` 字段必须有默认值。
 5. MCDR 2.15 的元数据文件名是 `mcdreforged.plugin.json`，不是 `mcdr.plugin.json`。
+   `name` 只能是字符串（2.15.7 的 `metadata.py` 第 107 行 `check_type(self.name, str)`），写成语言字典会让插件
+   在加载阶段直接失败：`TypeError: Except type <class 'str'>, but found type <class 'dict'>`。
+   `description` 才支持 `str` 或语言字典（如 `{"zh_cn": "...", "en_us": "..."}`）。
 6. 打包结构必须是 zip 根目录放 `mcdreforged.plugin.json` + 包目录（`pearl_calculator_mcdr/`），
    包名必须和插件 id 一致（默认 entrypoint）。
 
@@ -594,7 +597,7 @@ Literal('!!pc').requires(permission)
 | 7 | list / info 文本包含关键字 |
 | 8 | 权限：低权限不能 reload；高权限能 reload 且不依赖 `get_server()` |
 | 9 | `decompose` 边界：21→20+1、6 在 [4,3] 无解、7=4+3、0→空 |
-| 10 | 元数据 id/版本一致；1.0 旧目录自动迁移且旧文件保留 |
+| 10 | 元数据 id/版本一致、`name` 为字符串、`description` 类型合法；1.0 旧目录自动迁移且旧文件保留 |
 
 ### 9.3 与 WASM 对拍（开发期方法，仓库不含脚本）
 

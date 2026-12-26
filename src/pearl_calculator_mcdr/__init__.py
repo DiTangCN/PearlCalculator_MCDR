@@ -25,7 +25,7 @@ from . import calc_core, rom as rom_mod
 from .cannon_data import Cannon, CannonError, load_cannons
 
 PLUGIN_ID = 'pearl_calculator_mcdr'
-PLUGIN_VERSION = '1.1.0'
+PLUGIN_VERSION = '1.1.1'
 PREFIX = '!!pc'
 
 DIR_CN = {'North': '北', 'South': '南', 'East': '东', 'West': '西'}
